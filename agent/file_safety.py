@@ -99,10 +99,15 @@ def get_safe_write_roots() -> set[str]:
 
 
 def _classify_write_denial(path: str) -> Optional[str]:
-    """Return ``'credential'``, ``'safe_root'``, or ``None`` if writes are allowed."""
+    """Return the reason a write is blocked, or ``None`` if allowed."""
     home = os.path.realpath(os.path.expanduser("~"))
     resolved = os.path.realpath(os.path.expanduser(str(path)))
 
+    if active := os.getenv("HERMES_ARTIFACT_DIR"):
+        from runtime_manager.artifacts import is_protected_report_path
+
+        if is_protected_report_path(_hermes_home_path().resolve(), Path(active), Path(resolved)):
+            return "report"
     if resolved in build_write_denied_paths(home):
         return "credential"
     for prefix in build_write_denied_prefixes(home):
@@ -168,6 +173,8 @@ def get_write_denied_error(path: str, *, verb: str = "Write") -> Optional[str]:
     denial = _classify_write_denial(path)
     if denial is None:
         return None
+    if denial == "report":
+        return f"{verb} denied: only this run's report source files are writable."
     if denial == "safe_root":
         roots_display = os.pathsep.join(sorted(get_safe_write_roots()))
         return (
