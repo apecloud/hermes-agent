@@ -102,6 +102,9 @@ db.execute(\"INSERT INTO docs VALUES ('hermes')\"); \
 sys.exit('SQLite FTS5 trigram self-test failed') if db.execute(\"SELECT count(*) FROM docs WHERE docs MATCH 'erm'\").fetchone()[0] != 1 else None; \
 db.close()"
 
+# The standard library test suite can contain intentionally invalid Python.
+RUN python3 -m compileall -q -j 2 -x '/test/' "$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
+
 COPY --chmod=0755 --from=uv_source /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
 
 RUN useradd -u 10000 -m -d /opt/data hermes
@@ -152,6 +155,10 @@ COPY --chown=hermes:hermes hermes_logging.py /opt/hermes/
 COPY --chown=hermes:hermes utils.py /opt/hermes/
 
 RUN uv pip install --no-cache-dir --no-deps -e "."
+
+# Each run starts a new worker. Include Hermes and .venv bytecode in the
+# existing COPY --chown so the runtime user still owns its writable caches.
+RUN .venv/bin/python -m compileall -q -j 2 /opt/hermes
 
 FROM base AS runtime
 
