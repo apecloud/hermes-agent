@@ -819,17 +819,22 @@ def test_runtime_manager_session_cleanup_removes_output_artifacts(tmp_path):
 
 def test_session_db_cleanup_removes_output_artifacts(tmp_path):
     from hermes_state import SessionDB
+    from runtime_manager.artifacts import artifact_dir_for
 
     db = SessionDB(tmp_path / "state.db")
     sessions_dir = tmp_path / "sessions"
     artifacts_dir = sessions_dir / "conv-1.artifacts" / "run-1"
     artifacts_dir.mkdir(parents=True)
     (artifacts_dir / "report.html").write_text("<html></html>", encoding="utf-8")
+    current = artifact_dir_for(tmp_path, "conv-1", "run-2")
+    current.mkdir(parents=True)
+    (current / "report.md").write_text("report", encoding="utf-8")
 
     session_id = db.create_session("conv-1", "test")
     assert session_id == "conv-1"
     assert db.delete_session("conv-1", sessions_dir=sessions_dir)
     assert not (sessions_dir / "conv-1.artifacts").exists()
+    assert not current.parent.exists()
 
 
 def test_runtime_worker_long_nonzero_exit_remains_error(tmp_path, monkeypatch):

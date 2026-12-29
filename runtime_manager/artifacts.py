@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 _SEGMENT_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
+_ARTIFACTS_DIR_NAME = "runtime-artifacts"
 _PUBLISHED_DIR_NAME = ".published"
 _BROWSABLE_MIME_PREFIXES = ("text/",)
 _BROWSABLE_MIME_TYPES = {
@@ -16,10 +17,57 @@ _BROWSABLE_MIME_TYPES = {
 }
 
 
-def artifact_dir_for(user_home: Path, session_id: str, run_id: str) -> Path:
-    session_segment = safe_artifact_segment(session_id, fallback="session")
-    run_segment = safe_artifact_segment(run_id, fallback="run")
-    return user_home / "sessions" / f"{session_segment}.artifacts" / run_segment
+def _session_artifact_dirs(sessions_dir: Path, session_id: str) -> tuple[Path, Path]:
+    # Generic file tools cannot write to sessions/ (transcripts and state).
+    # Keep the old location for reading and cleaning up existing reports only.
+    segment = safe_artifact_segment(session_id, fallback="session")
+    return sessions_dir.parent / _ARTIFACTS_DIR_NAME / segment, sessions_dir / f"{segment}.artifacts"
+
+
+def artifact_dir_for(user_home: Path, session_id: str, run_id: str, *, legacy: bool = False) -> Path:
+    current, previous = _session_artifact_dirs(user_home / "sessions", session_id)
+    session_dir = previous if legacy else current
+    directory = session_dir / safe_artifact_segment(run_id, fallback="run")
+    if any(path.is_symlink() for path in (session_dir.parent, session_dir, directory)):
+        raise FileNotFoundError("invalid artifact directory")
+    return directory
+
+
+def is_protected_report_path(user_home: Path, active_dir: Path, target: Path) -> bool:
+    """Restrict file tools to the current run's sources within the report store."""
+    # <users>/<user>/runtime-artifacts/<session>/<run>/...
+    try:
+        parts = target.relative_to(user_home.parent).parts
+    except ValueError:
+        return False
+    if len(parts) < 2 or parts[1] != _ARTIFACTS_DIR_NAME:
+        return False
+    if active_dir.parent.parent != user_home / _ARTIFACTS_DIR_NAME:
+        return True
+    return (
+        target == active_dir
+        or not target.is_relative_to(active_dir)
+        or target.is_relative_to(_published_root(active_dir))
+    )
+
+
+def remove_session_artifacts(sessions_dir: Path, session_id: str) -> bool:
+    removed = False
+    for directory in _session_artifact_dirs(sessions_dir, session_id):
+        try:
+            if directory.parent.is_symlink():
+                continue
+            if directory.is_symlink() or directory.is_file():
+                directory.unlink()
+            elif directory.is_dir():
+                shutil.rmtree(directory)
+            else:
+                continue
+            removed = True
+        except OSError:
+            # Session deletion is best-effort for both layouts.
+            pass
+    return removed
 
 
 def safe_artifact_segment(value: Any, *, fallback: str) -> str:

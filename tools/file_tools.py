@@ -366,6 +366,32 @@ def _resolve_base_dir(
     return base.resolve()
 
 
+class _ArtifactPathError(ValueError):
+    """Invalid report paths must not fall back to literal workspace paths."""
+
+
+def _resolve_artifact_path(filepath: str) -> Path | None:
+    # This is a worker-provided directory, not general shell expansion.
+    active = os.getenv("HERMES_ARTIFACT_DIR")
+    filepath = os.fspath(filepath)
+    prefix, _, suffix = filepath.partition("/")
+    if prefix in ("$HERMES_ARTIFACT_DIR", "${HERMES_ARTIFACT_DIR}"):
+        root = Path(active or "")
+    elif active and filepath.startswith(active + "/"):
+        root = Path(active)
+        suffix = filepath[len(active) + 1:]
+    else:
+        return None
+    if not root.is_absolute():
+        raise _ArtifactPathError("No report directory configured for this run")
+    try:
+        target = (root / suffix).resolve()
+        target.relative_to(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _ArtifactPathError("Report path must stay inside this run's artifact directory") from exc
+    return target
+
+
 def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | PurePosixPath:
     """Resolve *filepath* against the task's absolute base directory.
 
@@ -387,6 +413,8 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
     # Host paths only — never rewrite Linux paths inside a container/WSL env.
     from tools.environments.local import _msys_to_windows_path
 
+    if artifact_path := _resolve_artifact_path(filepath):
+        return artifact_path
     expanded = _expand_tilde(_msys_to_windows_path(filepath))
     if sys.platform == "win32":
         import ntpath
@@ -681,6 +709,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     """Return an error message if the path targets a sensitive system location."""
     try:
         resolved = str(_resolve_path_for_task(filepath, task_id))
+    except _ArtifactPathError as exc:
+        return str(exc)
     except (OSError, ValueError):
         resolved = filepath
     normalized = os.path.normpath(_expand_tilde(filepath))

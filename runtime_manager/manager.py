@@ -4,8 +4,6 @@ import asyncio
 import json
 import logging
 import os
-import re
-import shutil
 import sys
 import time
 import uuid
@@ -14,14 +12,14 @@ from typing import Any
 
 from hermes_state import SessionDB
 
-from .artifacts import artifact_dir_for, find_artifact_file
+from .artifacts import artifact_dir_for, find_artifact_file, remove_session_artifacts
 from .cloud_kubeconfig import CloudKubeconfigResolver
 from .ops_env import extract_apiserver_ops_env
 from .profile_resolver import RuntimeProfileResolver
 from .registry import RunHandle, RunRegistry
 
 logger = logging.getLogger(__name__)
-_SESSION_ARTIFACT_SEGMENT_PATTERN = re.compile(r"[^A-Za-z0-9._-]+")
+
 
 class RuntimeManager:
     def __init__(
@@ -297,7 +295,10 @@ class RuntimeManager:
             raise ValueError("artifact_id is required")
 
         user_home = self.resolver.resolve(user_id, create=False)
-        found = find_artifact_file(artifact_dir_for(user_home, session_id, run_id), artifact_id)
+        directory = artifact_dir_for(user_home, session_id, run_id)
+        if not directory.exists():
+            directory = artifact_dir_for(user_home, session_id, run_id, legacy=True)
+        found = find_artifact_file(directory, artifact_id)
         if found is None:
             raise FileNotFoundError("artifact not found")
         return found
@@ -414,9 +415,9 @@ def _first_present(*values: Any) -> Any:
 
 
 def _remove_session_files(sessions_dir: Path, session_id: str) -> bool:
-    removed = False
+    removed = remove_session_artifacts(sessions_dir, session_id)
     if not sessions_dir.exists():
-        return False
+        return removed
     for suffix in (".json", ".jsonl"):
         path = sessions_dir / f"{session_id}{suffix}"
         if path.exists():
@@ -435,20 +436,4 @@ def _remove_session_files(sessions_dir: Path, session_id: str) -> bool:
             removed = True
         except OSError:
             pass
-    artifacts_dir = sessions_dir / f"{_safe_session_artifact_segment(session_id)}.artifacts"
-    if artifacts_dir.exists() or artifacts_dir.is_symlink():
-        try:
-            if artifacts_dir.is_symlink() or artifacts_dir.is_file():
-                artifacts_dir.unlink()
-            else:
-                shutil.rmtree(artifacts_dir)
-            removed = True
-        except OSError:
-            pass
     return removed
-
-
-def _safe_session_artifact_segment(session_id: str) -> str:
-    value = _SESSION_ARTIFACT_SEGMENT_PATTERN.sub("_", str(session_id or "").strip())
-    value = value.strip("._-")[:80]
-    return value or "session"
